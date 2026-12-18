@@ -1,93 +1,162 @@
+import os
 import base64
 import mimetypes
-
 from pathlib import Path
+
 from openai import OpenAI
 from dotenv import load_dotenv
 
 
-# Load API key from .env
+# Load environment variables
 load_dotenv()
 
-# Connect to OpenAI
-client = OpenAI()
+# OpenRouter configuration
+API_KEY = os.getenv("OPENROUTER_API_KEY")
+
+MODEL = "qwen/qwen3-coder-next"
+
+client = None
+
+if API_KEY:
+    client = OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=API_KEY,
+        timeout=45.0,
+        max_retries=1
+    )
 
 
 def analyze_image(image_path, category, description):
 
-    # Read the uploaded photograph
-    image_path = Path(image_path)
+    """
+    Analyse an uploaded CivicFix photograph.
 
-    image_data = base64.b64encode(
-        image_path.read_bytes()
-    ).decode("utf-8")
+    Returns an AI-generated assessment where supported.
+    Returns a safe message if AI is unavailable.
+    """
 
-    # Identify image format
-    mime_type, _ = mimetypes.guess_type(str(image_path))
+    if client is None:
+        return (
+            "AI analysis unavailable: API key not configured. "
+            "Your report can still be reviewed by an administrator."
+        )
 
-    if mime_type is None:
-        mime_type = "image/jpeg"
+    try:
 
-    image_url = f"data:{mime_type};base64,{image_data}"
+        image_path = Path(image_path)
 
-    # Send photograph and report details to AI
-    response = client.responses.create(
+        if not image_path.exists():
+            return "AI analysis unavailable: Image file not found."
 
-        model="gpt-6.2-astra",
+        image_data = base64.b64encode(
+            image_path.read_bytes()
+        ).decode("utf-8")
 
-        instructions="""
-        You are an AI assistant helping CivicFix analyse
-        community infrastructure and environmental reports.
+        mime_type, _ = mimetypes.guess_type(
+            str(image_path)
+        )
 
-        Examine the photograph carefully.
+        if mime_type is None:
+            mime_type = "image/jpeg"
 
-        Identify the visible problem, describe the evidence,
-        and suggest a severity level.
+        image_url = (
+            f"data:{mime_type};base64,{image_data}"
+        )
 
-        Do not invent details that cannot be confirmed
-        from the photograph.
+        response = client.chat.completions.create(
 
-        If the photograph is unclear, say so.
+            model=MODEL,
 
-        Your analysis is advisory. Human administrators
-        make the final decisions.
-        """,
+            messages=[
 
-        input=[
-            {
-                "role": "user",
+                {
+                    "role": "system",
 
-                "content": [
+                    "content": """
+                    You are CivicFix AI, an assistant helping
+                    administrators understand community
+                    infrastructure and environmental reports.
 
-                    {
-                        "type": "input_text",
+                    Analyse the supplied photograph and
+                    resident's description carefully.
 
-                        "text": f"""
-                        Reported category: {category}
+                    Do not invent observations.
 
-                        Resident's description: {description}
+                    Distinguish between what is visible
+                    and what the resident reports.
 
-                        Analyse this photograph for CivicFix.
-                        Provide:
+                    Assess severity as:
 
-                        1. Identified problem
-                        2. Visual observations
-                        3. Suggested severity (Low, Medium or High)
-                        4. Recommended action
-                        """
-                    },
+                    Low
+                    Medium
+                    High
 
-                    {
-                        "type": "input_image",
-                        "image_url": image_url,
-                        "detail": "auto"
-                    }
+                    Provide:
 
-                ]
-            }
-        ],
+                    1. Identified problem
+                    2. Visual observations
+                    3. Suggested severity
+                    4. Recommended intervention
 
-        max_output_tokens=350
-    )
+                    Your assessment is advisory.
+                    Human administrators make final decisions.
 
-    return response.output_text
+                    If the photograph is unclear or the model
+                    cannot interpret it, state this clearly.
+                    """,
+
+                },
+
+                {
+                    "role": "user",
+
+                    "content": [
+
+                        {
+                            "type": "text",
+
+                            "text": f"""
+                            Report category: {category}
+
+                            Resident description: {description}
+
+                            Analyse the attached photograph
+                            for CivicFix.
+                            """
+                        },
+
+                        {
+                            "type": "image_url",
+
+                            "image_url": {
+                                "url": image_url
+                            }
+
+                        }
+
+                    ]
+
+                }
+
+            ],
+
+            max_tokens=500
+
+        )
+
+        result = response.choices[0].message.content
+
+        if not result:
+            return "AI returned an empty assessment."
+
+        return result
+
+    except Exception as e:
+
+        print(f"CivicFix AI analysis error: {e}")
+
+        return (
+            "AI analysis is temporarily unavailable. "
+            "Your report has not been affected and can "
+            "be reviewed manually by an administrator."
+        )
